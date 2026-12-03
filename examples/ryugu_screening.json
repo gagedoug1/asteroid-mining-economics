@@ -1,0 +1,47 @@
+{
+  "basis": "Fixed assumed inputs; no live JPL/OpenAI calls; not Hayabusa2",
+  "inputs": {
+    "Targeted Mined Regolith": 2000000,
+    "Mining Rate (kg/day)": 2000,
+    "Discount Rate (real)": 0.1,
+    "Sales Period (years)": 5,
+    "Bulk Water Abundance": 7.5,
+    "Water Liberation Yield": 0.7,
+    "Water Vapor Capture Efficiency": 0.75,
+    "Water Processing Uptime": 0.95
+  },
+  "architecture": {
+    "propulsion": "solar_electric",
+    "return": "cislunar",
+    "capture": "standard"
+  },
+  "recovered_water_kg": 74812.49999999999,
+  "contained_water_kg": 150000,
+  "mission_years": 4.571182966525678,
+  "total_cost_usd": 1767460862.2821834,
+  "gross_sales_usd": 448874999.99999994,
+  "npv_usd": -1547334917.6663249,
+  "risk_adjusted_npv_usd": -1624378998.2818754,
+  "power_time_checks": {
+    "outbound_cargo_tug": {
+      "minimum_burn_years": 1.9425349954109494,
+      "electric_energy_kwh": 681130.4707908953,
+      "assumed_thruster_power_kw": 40,
+      "assumed_efficiency": 0.6,
+      "available_transfer_years": 0.9166660896967882,
+      "power_time_feasible": false,
+      "required_power_kw_for_transfer_time": 84.76521678917977
+    },
+    "return_cargo_tug": {
+      "minimum_burn_years": 5.403125691884559,
+      "electric_energy_kwh": 1894551.9926024016,
+      "assumed_thruster_power_kw": 40,
+      "assumed_efficiency": 0.6,
+      "available_transfer_years": 0.9166660896967882,
+      "power_time_feasible": false,
+      "required_power_kw_for_transfer_time": 235.77290586463326
+    }
+  },
+  "interpretation": "Conditional scenario arithmetic. Failed power/time checks reject that combination, even if financial values appear favorable."
+}
+

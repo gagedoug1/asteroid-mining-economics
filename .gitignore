@@ -1,0 +1,39 @@
+# Credentials and private local configuration
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+
+# Environments, Python caches and tooling output
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Generated mission output; curated examples live in examples/ instead
+results/
+*.log
+
+# Optional local input workbooks: review separately before publishing
+/This.xlsx
+/ryugu_inputs.xlsx
+~$*.xlsx
+
+# OS / editor files and downloaded bundles
+.DS_Store
+._*
+.idea/
+.vscode/
+*.zip
+.venv312/

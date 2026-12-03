@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Please cite the actual published release/commit when referring to this research software."
+title: "Asteroid Mining Economics"
+type: software
+authors:
+  - family-names: Douglas
+    given-names: Gage
+version: 0.1.0-beta.1
+abstract: "A Python/Streamlit scenario-screening application connecting simplified mission architecture, resource recovery, transport assumptions, market stresses and discounted cash flow. Outputs are conditional research scenarios, not validated mission or investment forecasts."

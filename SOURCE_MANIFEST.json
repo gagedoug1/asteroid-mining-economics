@@ -1,0 +1,11 @@
+{
+  "algorithm": "sha256",
+  "application_files": {
+    "app.py": "208f01203d9631a3964b6dfd67fd7aa9615aae6734f42074e482eab1662ac64f",
+    "asteroid_main_driver.py": "8f8e5b43fb41739e58a5e0d8494e496160dbfdbcde3fa2c49bdefde0a7261a5b",
+    "research_updates.py": "bc9e686945046220711cf13a3822e8f9c7ab8090f325769790936e3eb8e4edeb",
+    "research_controls.py": "56b618f7f7bcb5f95c779aa405736221f215c4f5355ceb8dcf7216b838b05971",
+    "presentation.py": "095301d0d0db1c3f3cb01b89202f5c711dd247ea144d49c2c2a403c02b872f46"
+  }
+}
+

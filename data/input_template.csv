@@ -1,0 +1,12 @@
+Parameter,Value
+Targeted Mined Regolith,2000000
+Discount Rate (real),0.10
+Mining Rate (kg/day),1000
+Sales Period (years),5
+Hydrated Mineral Fraction,80
+Bulk Water Abundance,7.5
+Water Liberation Yield,0.70
+Water Vapor Capture Efficiency,0.75
+Water Processing Uptime,0.95
+PGM Grade (Pt+Ir+Rh),100
+PGM Recovery Yield,0.60

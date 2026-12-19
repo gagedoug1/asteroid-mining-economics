@@ -28,6 +28,9 @@ try:
         LAUNCH_COST_PROFILES,
         PROPULSION_ARCHITECTURES,
         RETURN_ARCHITECTURES,
+        MARKET_ROUTES, MARKET_LABELS, ROUTE_LIMITS, KNOWN_ASTEROID_TYPES,
+        mission_assessment, ai_summary_available, generate_breakeven_ai_summary,
+        calculate_water_revenue_by_destination, analyze_breakeven,
         MODEL_SOURCES,
         WATER_MARKET_BY_DESTINATION,  # Phase 1
         LUNAR_WATER_PRICE_CASES,
@@ -589,6 +592,19 @@ def invalidate_analysis():
     st.session_state.pop('analysis_results', None)
     st.session_state.pop('analysis_complete', None)
     st.session_state.pop('multi_mission_results', None)
+    st.session_state.pop('mission_ai_text', None)
+
+
+def reset_asteroid_market():
+    invalidate_analysis()
+    value = st.session_state.main_asteroid_input.strip().casefold()
+    # Show controls for known profiles immediately. JPL classification on
+    # Run remains authoritative for the actual calculation.
+    kind = next((t for name, t in KNOWN_ASTEROID_TYPES.items()
+                 if value in (name.casefold(), *name.casefold().split(' ', 1))), None)
+    st.session_state['temp_asteroid_type'] = kind
+    st.session_state['target_market'] = 'Lunar_Orbit' if kind == 'C' else 'Earth_Surface'
+
 
 
 UI_HELP = {
@@ -597,7 +613,7 @@ UI_HELP = {
     'advanced': "Show assumptions that are useful for sensitivity testing but are not needed for a first analysis. Leave this off to run the documented baseline case.",
     'propulsion': "Select the in-space propulsion system. Chemical is faster but propellant-intensive; solar electric uses far less propellant but lengthens the trip; hybrid divides the modeled delta-v between both systems.",
     'return': "Choose how mined material reaches its economic destination. This adds the cargo vehicle, return propulsion, support launch, operations, and—when applicable—Earth reentry costs. 'No bulk return' is intentionally incomplete and should not be used for a viability claim.",
-    'water_destination': "Select the market where saleable water is delivered. The destination determines modeled price, demand capacity, competition, and market saturation. Cislunar and asteroid-site architectures may override incompatible destinations.",
+    'target_market': "Choose where the buyer takes delivery. The market sets pricing and demand. The compatible cargo routes below determine transportation costs and timing.",
     'regolith': "Total asteroid material processed during one mission. Increasing scale can raise recovered resources, but it also increases mining time, processing hardware, storage, and transportation requirements.",
     'hydrated_fraction': "Share of regolith made of minerals that contain structurally bound water. This is mineral abundance—not water mass—and does not directly enter saleable-water mass.",
     'water_content': "Bulk water-equivalent mass fraction of the processed regolith. The Bennu-inspired default is 7.5%, with 3% and 12% useful sensitivity bounds.",
@@ -663,7 +679,7 @@ with tab1:
     with st.expander("How to use this page"):
         st.markdown("""
         1. Enter an asteroid recognized by JPL.
-        2. Choose a launch-cost case, propulsion system, and delivery architecture.
+        2. Choose a target market and a compatible delivery architecture, then check the launch and propulsion assumptions.
         3. Run the baseline first. Open **Advanced assumptions** only when testing a specific hypothesis.
         4. Read NPV together with the data source, transportation status, market share, and mission duration.
 
@@ -679,6 +695,7 @@ with tab1:
             value="3554 Amun",
             placeholder="Enter asteroid name or number...",
             key="main_asteroid_input",
+            on_change=reset_asteroid_market,
             help=UI_HELP['asteroid']
         )
     
@@ -695,7 +712,19 @@ with tab1:
             help=UI_HELP['cost_scenario']
         )
 
-    architecture_col1, architecture_col2, architecture_col3 = st.columns(3)
+    market_col, architecture_col2 = st.columns(2)
+    with market_col:
+        target_market = st.selectbox(
+            "Target market", list(MARKET_ROUTES), key="target_market",
+            format_func=MARKET_LABELS.get, on_change=invalidate_analysis,
+            help=UI_HELP['target_market'])
+    with architecture_col2:
+        return_architecture = st.selectbox(
+            "RETURN / DELIVERY ARCHITECTURE", MARKET_ROUTES[target_market],
+            format_func=lambda key: RETURN_ARCHITECTURES[key]['label'],
+            key=f"route_{target_market}", help=UI_HELP['return'],
+            on_change=invalidate_analysis)
+    architecture_col1, architecture_col3 = st.columns(2)
     with architecture_col1:
         propulsion_architecture = st.selectbox(
             "IN-SPACE PROPULSION",
@@ -710,19 +739,6 @@ with tab1:
             st.caption(f'Readiness evidence snapshot {STARSHIP_READINESS_AS_OF}: '
                        + ', '.join(k.replace('_', ' ') for k, v in STARSHIP_READINESS.items() if not v)
                        + ' remain unverified in this snapshot. This is a scenario, not available pricing.')
-    with architecture_col2:
-        known_type = st.session_state.get('temp_asteroid_type')
-        default_return = 3 if known_type == 'C' else 2
-        return_architecture = st.selectbox(
-            "RETURN / DELIVERY ARCHITECTURE",
-            list(RETURN_ARCHITECTURES.keys()),
-            format_func=lambda key: RETURN_ARCHITECTURES[key]['label'],
-            index=default_return,
-            help=UI_HELP['return'],
-            on_change=invalidate_analysis,
-        )
-        if return_architecture == 'none':
-            st.warning("No bulk transportation is included. This case is incomplete and should only be used to isolate upstream costs.")
     with architecture_col3:
         capture_method = st.selectbox(
             "CAPTURE / EXTRACTION METHOD",
@@ -741,31 +757,51 @@ with tab1:
             help="Used for capture-method applicability checks. This is a scenario input until a validated shape/diameter model is connected to the mission result."
         )
     
-    # Water destination selector (appears for C-types after initial classification)
-    water_destination = None
-    if 'temp_asteroid_type' in st.session_state and st.session_state['temp_asteroid_type'] == 'C':
-        st.markdown("#### 💧 WATER DESTINATION (C-TYPE ASTEROID)")
-        modeled_destination = {'earth_raw': 'Earth_Surface', 'earth_refined': 'Earth_Surface',
-            'cislunar': 'Lunar_Orbit', 'in_space': 'Deep_Space', 'none': 'Earth_Surface'}[return_architecture]
-        water_destination = st.selectbox(
-            "Select target market",
-            [modeled_destination],
-            index=0,
-            help=UI_HELP['water_destination']
-        )
-        
-        # Show destination info
-        if water_destination:
-            st.caption('Destination is constrained by the delivery architecture. Lunar-surface and Mars sales need delivery legs not implemented here; their prices remain hypothetical comparison cases, not central-case revenue.')
-            dest_info = WATER_MARKET_BY_DESTINATION[water_destination]
-            st.info(f"""
-            **{dest_info['description']}**  
-            Assumed Price: ${dest_info['base_price_per_kg']:,}/kg  
-            Assumed Market Capacity: {dest_info['annual_market_capacity_kg']:,} kg/year  
-            Competition: {dest_info['competition_factor']*100:.0f}% of full value  
-            {dest_info['notes']}
-            """)
-    
+    market_options = {}
+    water_target = st.session_state.get('temp_asteroid_type') == 'C'
+    pending_type = ('temp_asteroid_type' in st.session_state
+                    and st.session_state['temp_asteroid_type'] is None)
+    if return_architecture == 'none':
+        st.warning("Cost-only case. No bulk cargo delivery or sales are included.")
+    elif target_market in ROUTE_LIMITS:
+        st.warning("Speculative scenario. " + ROUTE_LIMITS[target_market])
+        if target_market != 'Deep_Space':
+            with st.expander("Final delivery assumptions"):
+                st.caption("Uses the cislunar tug cost as a proxy. Enter only the extra leg beyond the transfer. "
+                           "Zero leaves it out. Do not also enter these maneuvers under advanced logistics.")
+                for name, label in (
+                    ('final_leg_dv_kms', 'Additional cargo delta-v (km/s)'),
+                    ('final_leg_days', 'Additional delivery time (days)'),
+                    ('final_leg_cost', 'Additional hardware and service cost ($)')):
+                    market_options[name] = st.number_input(
+                        label, min_value=0.0, value=0.0, key=f'{target_market}_{name}',
+                        on_change=invalidate_analysis)
+    if return_architecture != 'none':
+        if pending_type:
+            st.caption("Run the first analysis to classify this target. Review the resource-specific assumptions after classification.")
+        elif water_target:
+            info = WATER_MARKET_BY_DESTINATION[target_market]
+            if target_market == 'Earth_Surface':
+                st.caption("The Earth scenario assumes no water sales.")
+            elif target_market == 'Lunar_Surface':
+                st.caption("The lunar surface uses a realized water price scenario. "
+                           "Choose a price case under Advanced assumptions → Financial.")
+            else:
+                st.caption(f"Water price assumption of ${info['base_price_per_kg']:,}/kg before competition "
+                           f"and saturation. Annual market capacity is {info['annual_market_capacity_kg']:,} kg.")
+        elif target_market != 'Earth_Surface':
+            st.caption("Off-Earth metal sales are speculative. The model credits no sales without a buyer.")
+            with st.expander("Local metal buyer assumptions"):
+                st.caption("The buyer purchases the recovered mix of platinum-group metals. "
+                           "Annual demand caps sales. Neither Earth prices nor Earth demand apply.")
+                for name, label in (('pgm_buyer_price_kg', 'Buyer price for mixed metals ($/kg)'),
+                                    ('pgm_buyer_kg_year', 'Annual buyer demand (kg/year)')):
+                    market_options[name] = st.number_input(
+                        label, min_value=0.0, value=0.0, key=f'{target_market}_{name}',
+                        on_change=invalidate_analysis)
+        else:
+            st.caption("Earth metal sales use the model’s platinum-group metal prices and demand limits.")
+
     # ===== ADVANCED PARAMETER CONTROLS =====
     param_overrides = {}
     
@@ -945,37 +981,40 @@ with tab1:
             
             with col2:
                 st.markdown("#### Market Conditions")
-                if st.session_state.get('temp_asteroid_type', 'M') != 'C':
+                if not water_target and return_architecture in ('earth_raw', 'earth_refined'):
                     param_overrides['platinum_price_case'] = st.selectbox(
                         "Platinum Price Case",
                         list(PGM_PRICE_BANDS.keys()),
                         index=list(PGM_PRICE_BANDS.keys()).index('base'),
                         format_func=lambda key: PGM_PRICE_BANDS[key]['label'],
-                        help=UI_HELP['pgm_price_case']
+                        help=UI_HELP['pgm_price_case'], on_change=invalidate_analysis
                     )
                     param_overrides['pgm_absorption_case'] = st.selectbox(
                         "PGM Market-Absorption Case",
                         list(PGM_ABSORPTION_CASES.keys()),
                         index=list(PGM_ABSORPTION_CASES.keys()).index('half'),
                         format_func=lambda key: PGM_ABSORPTION_CASES[key]['label'],
-                        help=UI_HELP['pgm_absorption']
+                        help=UI_HELP['pgm_absorption'], on_change=invalidate_analysis
                     )
-                else:
-                    param_overrides['lunar_water_price_case'] = st.selectbox(
-                        "Lunar-Surface Water Price Case",
-                        list(LUNAR_WATER_PRICE_CASES.keys()),
-                        index=list(LUNAR_WATER_PRICE_CASES.keys()).index('base'),
-                        format_func=lambda key: LUNAR_WATER_PRICE_CASES[key]['label'],
-                        help=UI_HELP['lunar_water_case']
-                    )
+                elif water_target and target_market != 'Earth_Surface':
+                    if target_market == 'Lunar_Surface':
+                        param_overrides['lunar_water_price_case'] = st.selectbox(
+                            "Lunar-Surface Water Price Case",
+                            list(LUNAR_WATER_PRICE_CASES.keys()),
+                            index=list(LUNAR_WATER_PRICE_CASES.keys()).index('base'),
+                            format_func=lambda key: LUNAR_WATER_PRICE_CASES[key]['label'],
+                            help=UI_HELP['lunar_water_case'], on_change=invalidate_analysis
+                        )
                     param_overrides['water_price_multiplier'] = st.slider(
                         "Water Price Multiplier",
                         min_value=0.5,
                         max_value=2.0,
                         value=1.0,
                         step=0.1,
-                        help=UI_HELP['price_multiplier']
+                        help=UI_HELP['price_multiplier'], on_change=invalidate_analysis
                     )
+                else:
+                    st.caption("See Target market above for the sales assumptions for this delivery route.")
         
         st.markdown("---")
     
@@ -984,6 +1023,9 @@ with tab1:
         research_options = render_research_options(st.session_state.get('temp_asteroid_type'),
             param_overrides.get('pgm_recovery_yield', 0.6))
         render_ceres_and_composition(LAUNCH_COST_PROFILES[cost_scenario]['launch_cost_per_kg'])
+    research_options.update(market_options)
+    if 'water_price_multiplier' in param_overrides:
+        research_options['water_price_multiplier'] = param_overrides['water_price_multiplier']
 
     # Analysis button
     analyze_button = st.button(
@@ -1032,7 +1074,7 @@ with tab1:
                 # Call enhanced function with destination parameter and Phase 3 features
                 results = compute_economics_enhanced(
                     df, asteroid_name, t, a, e, i, cost_scenario,
-                    water_destination=water_destination,
+                    target_market=target_market,
                     mission_number=1,
                     use_orbital_refinery=param_overrides.get('use_orbital_refinery', False) if enable_advanced else False,
                     total_expected_missions=param_overrides.get('expected_missions', 10) if enable_advanced else 10,
@@ -1064,24 +1106,11 @@ with tab1:
                         results['NPV_net'] = results['Discounted_revenue'] - results['Total_cost']
                         results['ROI_pct'] = (results['Net_profit'] / results['Total_cost'] * 100) if results['Total_cost'] > 0 else 0
                         results['Profit_margin_pct'] = (results['Net_profit'] / results['Gross_revenue'] * 100) if results['Gross_revenue'] > 0 else 0
-                    
-                    elif 'water_price_multiplier' in param_overrides and results['Type'] == 'C':
-                        multiplier = param_overrides['water_price_multiplier']
-                        results['Water_revenue'] *= multiplier
-                        results['Water_price_per_kg'] *= multiplier
-                        results['Gross_revenue'] = results['Water_revenue'] + results['PGM_revenue']
-                        results['Net_profit'] = results['Gross_revenue'] - results['Total_cost']
-                        sales_years = results.get('Sales_period_years', 1)
-                        results['Discounted_revenue'] = discounted_terminal_revenue(
-                            results['Gross_revenue'], results['Discount_rate'],
-                            results['Total_mission_years'], sales_years)
-                        results['NPV_net'] = results['Discounted_revenue'] - results['Total_cost']
-                        results['ROI_pct'] = (results['Net_profit'] / results['Total_cost'] * 100) if results['Total_cost'] > 0 else 0
-                        results['Profit_margin_pct'] = (results['Net_profit'] / results['Gross_revenue'] * 100) if results['Gross_revenue'] > 0 else 0
-                
+
                 if results:
                     refresh_financial_diagnostics(results)
                     # Store results and parameters in session state
+                    st.session_state.pop('mission_ai_text', None)
                     st.session_state['analysis_results'] = results
                     st.session_state['analysis_input_df'] = df.copy()
                     st.session_state['analysis_complete'] = True
@@ -1103,6 +1132,8 @@ with tab1:
         )
         
         st.success(f"Analysis Complete: {results['Asteroid']} ({results['Type']}-type)")
+        if results['Speculative_market']:
+            st.warning(f"Speculative market scenario for {results['Market_label']}. {results['Delivery_limit']}")
         render_research_results(results)
         
         # Show parameter override indicator
@@ -1125,7 +1156,8 @@ with tab1:
         with col4:
             st.metric("MISSION DURATION", f"{results['Total_mission_years']:.1f} years")
         with col5:
-            st.metric("DELTA-V REQUIRED", f"{results['Delta_v_kms']:.1f} km/s")
+            st.metric("DELTA-V REQUIRED", f"{results['Delta_v_kms']:.1f} km/s",
+                      help="Outbound flight plus the selected cargo route and logistics. The mining spacecraft has a separate propulsion budget.")
 
         st.caption(
             f"NPV bridge: ${results['Gross_revenue']:,.0f} gross revenue becomes "
@@ -1148,6 +1180,7 @@ with tab1:
             **Inclination:** {results['Inclination_deg']:.1f}°  
             **Mining Spacecraft Wet/Dry Mass Ratio:** {results['Mass_ratio']:.2f}x  
             **Propulsion:** {results.get('Propulsion_label', 'Chemical')}  
+            **Target market** · {results['Market_label']}\\
             **Return Architecture:** {results.get('Return_architecture_label', 'Not modeled')}  
             **Capture Method:** {results.get('Capture_method_label', 'Standard Landing & Mining')}  
             **Technical Success Scenario:** {results.get('Technical_success_probability', 0.65):.0%}  
@@ -1178,7 +1211,7 @@ with tab1:
             
             # Show water destination for C-types
             if results['Type'] == 'C' and 'Water_destination' in results:
-                st.markdown(f"**Water Destination:** {results['Water_destination']}")
+                st.markdown(f"**Water destination** · {results['Market_label']}")
                 st.caption(
                     f"Competing supply considered: "
                     f"{results.get('Water_competing_supply_source', 'Earth-launched supply')}"
@@ -1221,7 +1254,8 @@ with tab1:
         with p4:
             st.metric("Return Transport Cost", f"${results.get('Return_transport_cost', 0):,.0f}")
         tug = results.get('Bulk_transport_details', {})
-        st.caption(f"Separate cargo tug — outbound fuel: {tug.get('outbound_chemical_propellant_kg', 0) + tug.get('outbound_electric_propellant_kg', 0):,.0f} kg; return fuel: {results.get('Return_transport_propellant_kg', 0):,.0f} kg; Earth-launched support mass: {tug.get('earth_launch_mass_kg', 0):,.0f} kg. Asteroid cargo is NOT charged Earth launch cost.")
+        st.caption(f"Cargo delivery requires {results['Return_delta_v_kms']:.2f} km/s. "
+                   f"Separate cargo tug — outbound fuel: {tug.get('outbound_chemical_propellant_kg', 0) + tug.get('outbound_electric_propellant_kg', 0):,.0f} kg; return fuel: {results.get('Return_transport_propellant_kg', 0):,.0f} kg; Earth-launched support mass: {tug.get('earth_launch_mass_kg', 0):,.0f} kg. Asteroid cargo is NOT charged Earth launch cost.")
         if any(not v['power_time_feasible'] for v in results.get('Electric_power_time_screen', {}).values()):
             st.error('The selected cargo mass, electric power and transfer time are incompatible even under an ideal continuous-thrust check. See “Processing, logistics and financial diagnostics.” Economic outputs are conditional, not a feasible-mission forecast.')
 
@@ -1305,15 +1339,12 @@ with tab1:
         
         # BREAK-EVEN ANALYSIS SECTION
         st.markdown("---")
+        st.markdown("### Mission assessment")
+        st.markdown(mission_assessment(results))
         st.markdown("### 💡 BREAK-EVEN ANALYSIS")
+        breakeven_data = analyze_breakeven(results, return_data=True)
         
         if results['NPV_net'] < 0:
-            # Import the enhanced breakeven functions
-            from asteroid_main_driver import analyze_breakeven, generate_breakeven_ai_summary
-            
-            # Get structured breakeven data
-            breakeven_data = analyze_breakeven(results, return_data=True)
-            
             # Display key metrics
             col1, col2, col3 = st.columns(3)
             with col1:
@@ -1328,16 +1359,6 @@ with tab1:
             if not breakeven_data['scenarios']['revenue_increase']['relative_increase_defined']:
                 st.info(breakeven_data['scenarios']['revenue_increase']['explanation'] +
                     ' Required nominal sales under that schedule: ' + money(breakeven_data['scenarios']['revenue_increase']['target_revenue']) + '.')
-            
-            # AI-powered summary
-            with st.spinner("Generating AI analysis..."):
-                ai_summary = generate_breakeven_ai_summary(breakeven_data, results)
-            
-            st.markdown("#### 🤖 AI STRATEGIC ANALYSIS")
-            st.markdown(
-                f'<div class="ai-analysis">{html.escape(ai_summary)}</div>',
-                unsafe_allow_html=True
-            )
             
             # Expandable detailed scenarios
             with st.expander("📊 DETAILED BREAK-EVEN SCENARIOS"):
@@ -1360,7 +1381,7 @@ with tab1:
                         f"${launch_path['non_launch_cost_gap']:,.0f}."
                     )
                 
-                if 'pgm_price_multiplier' in breakeven_data['scenarios']['revenue_increase'] and np.isfinite(revenue_increase_needed):
+                if results['Earth_PGM_market'] and np.isfinite(revenue_increase_needed):
                     st.markdown("**Revenue Increase Path**")
                     st.markdown(f"""
                     - **Revenue Increase Needed:** {revenue_increase_needed:.1f}%
@@ -1373,7 +1394,23 @@ with tab1:
                     status = "✅ PROFITABLE" if data['is_profitable'] else "❌ Still Unprofitable"
                     st.markdown(f"**{era}:** ${data['npv']:,.0f} - {status}")
         else:
-            st.success("✅ This mission is already profitable!")
+            if results['Speculative_market'] or any(
+                    not check['power_time_feasible'] for check in results['Electric_power_time_screen'].values()):
+                st.info("NPV reaches break-even under the selected assumptions. Feasibility remains conditional.")
+            else:
+                st.success("✅ This mission is already profitable!")
+
+        if ai_summary_available():
+            if st.button("Generate AI strategic analysis", key="generate_mission_ai",
+                         help="Sends this saved mission’s figures to OpenAI using the configured API key. API charges may apply."):
+                with st.spinner("Generating analysis…"):
+                    st.session_state['mission_ai_text'] = generate_breakeven_ai_summary(breakeven_data, results)
+                if not st.session_state['mission_ai_text']:
+                    st.warning("AI analysis could not be generated. Your mission assessment is still available.")
+            if st.session_state.get('mission_ai_text'):
+                st.markdown("#### AI strategic analysis")
+                st.markdown(f'<div class="ai-analysis">{html.escape(st.session_state["mission_ai_text"])}</div>',
+                            unsafe_allow_html=True)
         
         # MULTI-MISSION REUSABILITY SECTION
         st.markdown("---")
@@ -1518,6 +1555,8 @@ with tab2:
         results = st.session_state['analysis_results']
         
         st.success(f"Analyzing: **{results['Asteroid']}** ({results['Type']}-type)")
+        if results['Speculative_market']:
+            st.warning(f"Speculative market scenario for {results['Market_label']}. {results['Delivery_limit']}")
         
         # ===== COST ANALYSIS =====
         st.markdown("### 💰 COMPREHENSIVE COST ANALYSIS")
@@ -1610,7 +1649,7 @@ with tab2:
                 st.metric("Total Revenue", f"${results['Water_revenue']:,.0f}")
             
             if 'Water_destination' in results:
-                st.markdown(f"**Destination:** {results['Water_destination']}")
+                st.markdown(f"**Destination** · {results['Market_label']}")
                 
                 dest_info = WATER_MARKET_BY_DESTINATION[results['Water_destination']]
                 
@@ -1619,8 +1658,8 @@ with tab2:
                     st.markdown(f"""
                     **Market Details:**
                     - Annual Capacity: {dest_info['annual_market_capacity_kg']:,} kg/year
-                    - Competition Factor: {dest_info['competition_factor']*100:.0f}%
-                    - Base Price: ${dest_info['base_price_per_kg']:,}/kg
+                    - Competition adjustment: {'Included in price case' if results['Water_destination'] == 'Lunar_Surface' else format(dest_info['competition_factor'], '.0%')}
+                    - Base Price: ${results['Water_base_price_per_kg']:,}/kg
                     """)
                 
                 with col2:
@@ -1639,13 +1678,14 @@ with tab2:
                     'The values below do not include those transport costs and do not change the saved mission result.')
                 
                 comparison_data = []
-                for dest_name in ['LEO', 'Lunar_Orbit', 'Mars_Transfer', 'Mars_Surface']:
-                    dest = WATER_MARKET_BY_DESTINATION[dest_name]
-                    # Rough estimate (simplified)
-                    est_price = dest['base_price_per_kg'] * dest['competition_factor']
-                    est_revenue = results['Recoverable_water_kg'] * est_price
+                for dest_name, dest_label in MARKET_LABELS.items():
+                    quote = calculate_water_revenue_by_destination(
+                        results['Water_for_sale_kg'], results['Delta_v_kms'], dest_name,
+                        results['Sales_period_years'], lunar_price_case=results['Lunar_water_price_case'])
+                    est_price = quote['adjusted_price_per_kg'] * param_overrides.get('water_price_multiplier', 1.0)
+                    est_revenue = results['Water_for_sale_kg'] * est_price
                     comparison_data.append({
-                        'Destination': dest_name,
+                        'Destination': dest_label,
                         'Price/kg': f"${est_price:,.0f}",
                         'Est. Revenue': f"${est_revenue:,.0f}",
                             'vs Current': (f"{(est_revenue/results['Water_revenue']-1)*100:+.0f}%"
@@ -1654,9 +1694,23 @@ with tab2:
                 
                 st.dataframe(pd.DataFrame(comparison_data), width="stretch")
         
+        elif not results['Earth_PGM_market']:
+            st.markdown(f"#### Platinum-group metals · {results['Market_label']}")
+            st.caption(results['Market_impact'])
+            cols = st.columns(3)
+            with cols[0]:
+                st.metric("Recovered metals", f"{results['Recoverable_PGM_kg']:,.2f} kg")
+            with cols[1]:
+                st.metric("Metals sold", f"{results['PGM_sold_kg']:,.2f} kg")
+            with cols[2]:
+                st.metric("Total revenue", money(results['PGM_revenue']))
+            st.dataframe(pd.DataFrame([{
+                'Metal': m, 'Recovered (kg)': f"{results[m + '_kg']:,.3f}",
+                'Share of contract revenue': money(results[m + '_revenue'])
+            } for m in PGM_RATIOS]), hide_index=True)
         else:
             # M/S/X-type PGM analysis
-            st.markdown("#### PGM Economics (Metallic Asteroid)")
+            st.markdown("#### PGM Economics (Earth market)")
             
             col1, col2, col3 = st.columns(3)
             with col1:
@@ -1805,7 +1859,9 @@ with tab2:
                     help="Number of identical resource deliveries used to estimate cumulative market flooding and the resulting decline in revenue per mission."
                 )
                 
-                if num_missions_market > 1:
+                if num_missions_market > 1 and results['PGM_revenue'] < 0.5:
+                    st.caption("Revenue rounds to zero. A percentage change from that baseline is undefined.")
+                elif num_missions_market > 1:
                     # Calculate market impact for multiple missions
                     cumulative_scenarios = []
                     
@@ -2301,7 +2357,7 @@ with tab2:
                     df, results['Asteroid'], results['Type'], 
                     results['Distance_AU'], results['Eccentricity'], 
                     results['Inclination_deg'], scenario,
-                    water_destination=results.get('Water_destination'),
+                    target_market=results['Target_market'],
                     mission_number=1,
                     use_orbital_refinery=results.get('Use_orbital_refinery', False),
                     total_expected_missions=param_overrides.get('expected_missions', 10),
@@ -2323,7 +2379,7 @@ with tab2:
                     'Total CAPEX': f"${test_result.get('Total_capex', 0):,.0f}",
                     'Revenue': f"${test_result['Gross_revenue']:,.0f}",
                     'NPV': f"${test_result['NPV_net']:,.0f}",
-                    'Profitable?': '✅ YES' if test_result['NPV_net'] > 0 else '❌ NO'
+                    'Positive NPV?': '✅ YES' if test_result['NPV_net'] > 0 else '❌ NO'
                 })
             except:
                 pass
@@ -2578,6 +2634,7 @@ with tab4:
     with st.expander("How to use Compare"):
         st.markdown("""
         Use the same launch-cost scenario to screen several named targets side by side.
+        Comparisons use lunar-orbit water delivery and refined metal return to Earth.
         Manual mode accepts one JPL-recognized designation per line; Presets loads a curated group.
         Compare NPV together with type, delta-v, duration, and data source—not NPV alone.
         """)
@@ -2831,7 +2888,7 @@ with tab6:
     st.markdown(f"""
     **Discovery Coverage:** Live JPL SBDB population query (up to 25,000 records per search)  
     **Asteroids with Real PGM Data:** {len(KNOWN_PGM_DATA)}  
-    **Water Markets:** {len(WATER_MARKET_BY_DESTINATION)} orbital destinations  
+    **Water markets** · {len(WATER_MARKET_BY_DESTINATION)} destinations\\
     **Cost Scenarios:** {len(LAUNCH_COST_PROFILES)} evidence-labelled launch cases  
     **Model Version:** v4.2  
     **Data Sources:** NASA/JPL SBDB Query API, mission data, spectral surveys, meteorite analogs
@@ -2927,7 +2984,7 @@ with tab6:
         **1. SINGLE ASTEROID ANALYSIS**
         - Go to **MISSION**
         - Enter asteroid name (e.g., "3554 Amun" or "16 Psyche")
-        - Select propulsion and return/delivery architecture
+        - Select the target market, a compatible delivery architecture and propulsion
         - Click **RUN MISSION ANALYSIS**
         - View economics, timeline, and cost breakdown
         
